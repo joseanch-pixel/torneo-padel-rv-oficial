@@ -75,15 +75,18 @@
 
     const CATEGORIES = ['Avanzado', 'Intermedio', 'Principiante'];
 
-    const DAYS_OF_WEEK = [
-      { id: '2026-12-07', label: 'Lun 07 Dic', short: 'Lun 07' },
-      { id: '2026-12-08', label: 'Mar 08 Dic', short: 'Mar 08' },
-      { id: '2026-12-09', label: 'Mié 09 Dic', short: 'Mié 09' },
-      { id: '2026-12-10', label: 'Jue 10 Dic', short: 'Jue 10' },
-      { id: '2026-12-11', label: 'Vie 11 Dic', short: 'Vie 11' },
-      { id: '2026-12-12', label: 'Sáb 12 Dic', short: 'Sáb 12' },
-      { id: '2026-12-13', label: 'Dom 13 Dic', short: 'Dom 13' },
-    ];
+    const DAYS_OF_WEEK = Array.from({ length: 31 }, (_, i) => {
+      const dayNum = i + 1;
+      const dayStr = String(dayNum).padStart(2, '0');
+      const dateObj = new Date(2026, 11, dayNum);
+      const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+      const dayName = dayNames[dateObj.getDay()];
+      return {
+        id: `2026-12-${dayStr}`,
+        label: `${dayName} ${dayStr} Dic`,
+        short: `${dayName} ${dayStr}`,
+      };
+    });
 
     const TIME_SLOTS = [
       { start: '08:00', end: '09:30' },
