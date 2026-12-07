@@ -4,14 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>III Torneo de Pádel RV · RV EVENTS</title>
-  <!-- Configuración Web App Nativa (PWA iOS y Android) -->
+  <!-- Configuración Web App (Icono nativo iOS y Android con teclado 100% funcional) -->
   <meta name="theme-color" content="#00426D" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="RV Pádel" />
-  <meta name="mobile-web-app-capable" content="yes" />
   <link id="dynamic-apple-icon" rel="apple-touch-icon" />
-  <link id="dynamic-manifest" rel="manifest" />
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- React & ReactDOM -->
@@ -66,25 +62,6 @@
           const iconDataUrl = canvas.toDataURL('image/png');
           const appleLink = document.getElementById('dynamic-apple-icon');
           if (appleLink) appleLink.href = iconDataUrl;
-
-          const manifestObj = {
-            name: 'III Torneo de Pádel RV · RV EVENTS',
-            short_name: 'RV Pádel',
-            description: 'App oficial del III Torneo de Pádel RV en Center Court RV',
-            start_url: window.location.origin + '/',
-            display: 'standalone',
-            orientation: 'portrait',
-            background_color: '#041526',
-            theme_color: '#00426D',
-            icons: [
-              { src: iconDataUrl, sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
-            ]
-          };
-
-          const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
-          const manifestUrl = URL.createObjectURL(manifestBlob);
-          const manifestLink = document.getElementById('dynamic-manifest');
-          if (manifestLink) manifestLink.href = manifestUrl;
         }
       } catch (e) {}
     })();
