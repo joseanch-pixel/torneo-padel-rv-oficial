@@ -281,6 +281,12 @@
 
       const [selectedTeamId, setSelectedTeamId] = useState('av-1');
       const [selectedDate, setSelectedDate] = useState('2026-12-07');
+      const [liveNow, setLiveNow] = useState(() => new Date());
+
+      useEffect(() => {
+        const timer = setInterval(() => setLiveNow(new Date()), 1000);
+        return () => clearInterval(timer);
+      }, []);
 
       const [authenticatedTeamId, setAuthenticatedTeamId] = useState(null);
       const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
@@ -334,7 +340,6 @@
         }
 
         const matchedTeam = teams.find((t) => t.accessCode.toUpperCase() === normalized);
-
         if (!matchedTeam) {
           setLoginError('Código no válido. Introduce tu código personal de pareja o el código de administrador.');
           return;
@@ -360,9 +365,9 @@
 
       const generateNextAccessCode = (category, group, currentTeams) => {
         const prefix =
-          category === 'Avanzado' ? 'RV-AV' :
-          category === 'Principiante' ? 'RV-PR' :
-          group === 'B' ? 'RV-IB' : 'RV-IA';
+          category === 'Avanzado' ? 'RV-AV'
+            : category === 'Principiante' ? 'RV-PR'
+            : group === 'B' ? 'RV-IB' : 'RV-IA';
 
         const maxNum = currentTeams
           .filter((t) => t.accessCode.startsWith(prefix))
@@ -380,7 +385,6 @@
           const retryTag = Math.random().toString(36).substring(2, 5).toUpperCase();
           candidate = `${prefix}${nextSeq}-${retryTag}`;
         }
-
         return candidate;
       };
 
@@ -438,6 +442,61 @@
         return matches.filter((m) => m.date === selectedDate).sort((a, b) => a.time.localeCompare(b.time));
       }, [matches, selectedDate]);
 
+      // Detección en tiempo real del partido que se está jugando ahora mismo en Center Court RV y los próximos
+      const tvLiveInfo = useMemo(() => {
+        const pad = (n) => String(n).padStart(2, '0');
+        const todayStr = `${liveNow.getFullYear()}-${pad(liveNow.getMonth() + 1)}-${pad(liveNow.getDate())}`;
+        const nowMinutes = liveNow.getHours() * 60 + liveNow.getMinutes();
+
+        const toMinutes = (hhmm) => {
+          const [h, m] = hhmm.split(':').map(Number);
+          return h * 60 + m;
+        };
+
+        const sortedAll = [...matches]
+          .filter((m) => m.team1Id && m.team2Id)
+          .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+
+        const activeMatch = sortedAll.find((m) => {
+          if (m.date !== todayStr || m.status === 'FINISHED') return false;
+          const slot = TIME_SLOTS.find((s) => s.start === m.time);
+          const startMin = toMinutes(m.time);
+          const endMin = slot
+            ? (slot.end === '00:00' ? 24 * 60 : toMinutes(slot.end))
+            : startMin + 90;
+          return nowMinutes >= startMin && nowMinutes < endMin;
+        }) || null;
+
+        const upcomingToday = sortedAll.filter((m) => {
+          if (m.date !== todayStr || m.status === 'FINISHED') return false;
+          if (activeMatch && m.id === activeMatch.id) return false;
+          return toMinutes(m.time) > nowMinutes;
+        });
+
+        const upcomingLater = sortedAll.filter((m) => {
+          if (m.status === 'FINISHED') return false;
+          if (activeMatch && m.id === activeMatch.id) return false;
+          return m.date > todayStr || (m.date === todayStr && toMinutes(m.time) > nowMinutes);
+        });
+
+        const formattedTime = `${pad(liveNow.getHours())}:${pad(liveNow.getMinutes())}:${pad(liveNow.getSeconds())}`;
+        const formattedDate = liveNow.toLocaleDateString('es-ES', {
+          weekday: 'long',
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+        });
+
+        return {
+          todayStr,
+          formattedTime,
+          formattedDate,
+          activeMatch,
+          upcomingMatches: upcomingToday.length > 0 ? upcomingToday : upcomingLater.slice(0, 6),
+          showingFutureDays: upcomingToday.length === 0 && upcomingLater.length > 0,
+        };
+      }, [matches, liveNow]);
+
       const activePlayerTeamId = authenticatedTeamId || selectedTeamId;
       const currentTeam = getTeam(activePlayerTeamId) || teams[0];
 
@@ -454,7 +513,10 @@
 
         const b = currentTeam.baseStats || { pg: 0, pp: 0, pj: 0, sg: 0, sp: 0, jf: 0, jc: 0, penalty: 0 };
         return {
-          pj: b.pj, pg: b.pg, pp: b.pp, diffGames: b.jf - b.jc,
+          pj: b.pj,
+          pg: b.pg,
+          pp: b.pp,
+          diffGames: b.jf - b.jc,
           ptsTotales: b.pg * 3 + (b.penalty || 0),
         };
       }, [currentTeam, teams, matches]);
@@ -612,19 +674,11 @@
 
         const updated = matches.map((m) =>
           m.id === editingMatch.id
-            ? {
-                ...m,
-                status: 'FINISHED',
-                sets,
-                winnerId,
-                reportedBy: m.reportedBy || 'Administración RV',
-                reportedAt: m.reportedAt || 'Acta oficial',
-              }
+            ? { ...m, status: 'FINISHED', sets, winnerId, reportedBy: m.reportedBy || 'Administración RV', reportedAt: m.reportedAt || 'Acta oficial' }
             : m
         );
 
-        const progressed = advanceKnockout(updated, editingMatch.category);
-        setMatches(progressed);
+        setMatches(advanceKnockout(updated, editingMatch.category));
         setEditingMatch(null);
         notify(`Resultado guardado y reflejado en el cuadro de ${editingMatch.category}.`);
       };
@@ -690,7 +744,7 @@
             </div>
           )}
 
-          {/* CABECERA SUPERIOR */}
+          {/* CABECERA SUPERIOR CORPORATIVA RV EVENTS */}
           <header className="sticky top-0 z-40 bg-[#00426D]/95 backdrop-blur border-b border-[#00619E]/60 px-4 py-3 shadow-lg shadow-[#020B14]/40">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
               <button
@@ -779,7 +833,7 @@
             </div>
           </header>
 
-          {/* 0. BIENVENIDA */}
+          {/* 0. PANTALLA DE BIENVENIDA */}
           {viewMode === 'WELCOME' && (
             <main className="min-h-[calc(100vh-72px)] flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-[#00619E]/35 via-[#041526] to-[#041526]">
               <div className="max-w-md w-full space-y-5">
@@ -821,10 +875,7 @@
                 </div>
 
                 {welcomeTab === 'LOGIN' && (
-                  <form
-                    onSubmit={handleCodeLogin}
-                    className="bg-[#07213A]/95 border border-[#00619E]/50 rounded-3xl p-6 shadow-2xl space-y-4"
-                  >
+                  <form onSubmit={handleCodeLogin} className="bg-[#07213A]/95 border border-[#00619E]/50 rounded-3xl p-6 shadow-2xl space-y-4">
                     <div className="space-y-2">
                       <label className="flex items-center justify-between text-xs font-extrabold uppercase tracking-wider text-sky-100">
                         <span className="flex items-center gap-1.5">
@@ -849,10 +900,7 @@
                       )}
                     </div>
 
-                    <button
-                      type="submit"
-                      className="w-full bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-black py-3.5 px-4 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#E4BA18]/20 transition"
-                    >
+                    <button type="submit" className="w-full bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-black py-3.5 px-4 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#E4BA18]/20 transition">
                       <span>Entrar con mi Código</span>
                       <ArrowRight className="w-4 h-4 stroke-[2.5]" />
                     </button>
@@ -881,12 +929,8 @@
                         </div>
 
                         <div className="bg-[#041526] border-2 border-[#E4BA18]/70 rounded-2xl p-4 space-y-1">
-                          <p className="text-[11px] font-bold uppercase text-sky-200/70">
-                            Guarda tu código personal de acceso
-                          </p>
-                          <p className="font-mono text-2xl font-black tracking-widest text-[#E4BA18]">
-                            {issuedCodeTeam.accessCode}
-                          </p>
+                          <p className="text-[11px] font-bold uppercase text-sky-200/70">Guarda tu código personal de acceso</p>
+                          <p className="font-mono text-2xl font-black tracking-widest text-[#E4BA18]">{issuedCodeTeam.accessCode}</p>
                         </div>
 
                         <button
@@ -908,37 +952,22 @@
                     ) : pendingStripeTeam ? (
                       <div className="space-y-4 text-center py-2">
                         <div className="bg-[#E4BA18]/10 border border-[#E4BA18]/40 rounded-2xl p-4 space-y-2">
-                          <p className="text-xs font-extrabold uppercase text-[#E4BA18]">
-                            Pasarela de Pago Stripe Abierta
-                          </p>
+                          <p className="text-xs font-extrabold uppercase text-[#E4BA18]">Pasarela de Pago Stripe Abierta</p>
                           <p className="text-xs text-sky-100">
                             Completa el pago de <strong>7€</strong> para <strong>{pendingStripeTeam.teamName}</strong> en la pestaña de Stripe. Si no se abrió automáticamente, pulsa el enlace de abajo:
                           </p>
-                          <a
-                            href={TOURNAMENT_INFO.stripePaymentUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E4BA18] underline pt-1"
-                          >
+                          <a href={TOURNAMENT_INFO.stripePaymentUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E4BA18] underline pt-1">
                             <span>Abrir enlace de pago Stripe</span>
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={handleConfirmStripePayment}
-                          className="w-full bg-emerald-500 hover:bg-emerald-400 text-[#041526] font-black py-3.5 px-4 rounded-2xl text-sm flex items-center justify-center gap-2 transition"
-                        >
+                        <button type="button" onClick={handleConfirmStripePayment} className="w-full bg-emerald-500 hover:bg-emerald-400 text-[#041526] font-black py-3.5 px-4 rounded-2xl text-sm flex items-center justify-center gap-2 transition">
                           <CheckCircle2 className="w-4 h-4" />
                           <span>Ya he realizado el pago · Ver mi Código</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setPendingStripeTeam(null)}
-                          className="text-xs text-sky-200/70 hover:text-white underline"
-                        >
+                        <button type="button" onClick={() => setPendingStripeTeam(null)} className="text-xs text-sky-200/70 hover:text-white underline">
                           Volver y editar datos de inscripción
                         </button>
                       </div>
@@ -949,92 +978,39 @@
                     ) : (
                       <form onSubmit={handleStartStripeCheckout} className="space-y-3">
                         <div>
-                          <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                            Categoría en la que jugaréis *
-                          </label>
-                          <select
-                            value={publicReg.category}
-                            onChange={(e) => setPublicReg({ ...publicReg, category: e.target.value })}
-                            className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2.5 text-xs font-bold text-white"
-                          >
+                          <label className="block text-[11px] font-bold text-sky-100 mb-1">Categoría en la que jugaréis *</label>
+                          <select value={publicReg.category} onChange={(e) => setPublicReg({ ...publicReg, category: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2.5 text-xs font-bold text-white">
                             {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                           </select>
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                            Nombre de la pareja *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="Ej: Los Galácticos RV"
-                            value={publicReg.teamName}
-                            onChange={(e) => setPublicReg({ ...publicReg, teamName: e.target.value })}
-                            className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white"
-                          />
+                          <label className="block text-[11px] font-bold text-sky-100 mb-1">Nombre de la pareja *</label>
+                          <input type="text" required placeholder="Ej: Los Galácticos RV" value={publicReg.teamName} onChange={(e) => setPublicReg({ ...publicReg, teamName: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white" />
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
-                            <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                              Nombre y apellidos Jugador 1 *
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              placeholder="Jugador 1"
-                              value={publicReg.player1}
-                              onChange={(e) => setPublicReg({ ...publicReg, player1: e.target.value })}
-                              className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white"
-                            />
+                            <label className="block text-[11px] font-bold text-sky-100 mb-1">Nombre y apellidos Jugador 1 *</label>
+                            <input type="text" required placeholder="Jugador 1" value={publicReg.player1} onChange={(e) => setPublicReg({ ...publicReg, player1: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white" />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                              Nombre y apellidos Jugador 2 *
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              placeholder="Jugador 2"
-                              value={publicReg.player2}
-                              onChange={(e) => setPublicReg({ ...publicReg, player2: e.target.value })}
-                              className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white"
-                            />
+                            <label className="block text-[11px] font-bold text-sky-100 mb-1">Nombre y apellidos Jugador 2 *</label>
+                            <input type="text" required placeholder="Jugador 2" value={publicReg.player2} onChange={(e) => setPublicReg({ ...publicReg, player2: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white" />
                           </div>
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                            Número de teléfono (con uno es suficiente) *
-                          </label>
-                          <input
-                            type="tel"
-                            required
-                            placeholder="Ej: 600 123 456"
-                            value={publicReg.phone}
-                            onChange={(e) => setPublicReg({ ...publicReg, phone: e.target.value })}
-                            className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white"
-                          />
+                          <label className="block text-[11px] font-bold text-sky-100 mb-1">Número de teléfono (con uno es suficiente) *</label>
+                          <input type="tel" required placeholder="Ej: 600 123 456" value={publicReg.phone} onChange={(e) => setPublicReg({ ...publicReg, phone: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white" />
                         </div>
 
                         <div>
-                          <label className="block text-[11px] font-bold text-sky-100 mb-1">
-                            Observaciones (disponibilidad horaria, etc.)
-                          </label>
-                          <textarea
-                            rows={2}
-                            placeholder="Opcional..."
-                            value={publicReg.obs}
-                            onChange={(e) => setPublicReg({ ...publicReg, obs: e.target.value })}
-                            className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white"
-                          />
+                          <label className="block text-[11px] font-bold text-sky-100 mb-1">Observaciones (disponibilidad horaria, etc.)</label>
+                          <textarea rows={2} placeholder="Opcional..." value={publicReg.obs} onChange={(e) => setPublicReg({ ...publicReg, obs: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white" />
                         </div>
 
-                        <button
-                          type="submit"
-                          className="w-full bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-black py-3.5 px-4 rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#E4BA18]/20 transition"
-                        >
+                        <button type="submit" className="w-full bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-black py-3.5 px-4 rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#E4BA18]/20 transition">
                           <CreditCard className="w-4 h-4" />
                           <span>Pagar Inscripción en Stripe (7€)</span>
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -1045,10 +1021,7 @@
                 )}
 
                 <div>
-                  <button
-                    onClick={() => setViewMode('TV')}
-                    className="w-full bg-[#07213A]/90 hover:bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-3.5 flex items-center justify-center gap-2 text-xs font-bold text-sky-100 hover:text-white transition"
-                  >
+                  <button onClick={() => setViewMode('TV')} className="w-full bg-[#07213A]/90 hover:bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-3.5 flex items-center justify-center gap-2 text-xs font-bold text-sky-100 hover:text-white transition">
                     <Tv className="w-4 h-4 text-[#E4BA18]" />
                     <span>Abrir Pantalla Modo TV en Vivo</span>
                   </button>
@@ -1078,10 +1051,7 @@
                       )}
                     </div>
 
-                    <button
-                      onClick={handleLogoutPlayer}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-100 hover:text-[#E4BA18] bg-[#041526]/60 hover:bg-[#041526] px-2.5 py-1 rounded-lg border border-white/15 transition"
-                    >
+                    <button onClick={handleLogoutPlayer} className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-100 hover:text-[#E4BA18] bg-[#041526]/60 hover:bg-[#041526] px-2.5 py-1 rounded-lg border border-white/15 transition">
                       <LogOut className="w-3 h-3" />
                       <span>Cambiar código</span>
                     </button>
@@ -1091,16 +1061,12 @@
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="text-lg font-extrabold text-white">{currentTeam.teamName}</h2>
                       <span className="text-xs font-extrabold text-[#E4BA18]">
-                        {currentTeam.category}
-                        {currentTeam.category === 'Intermedio' ? ` · Grupo ${currentTeam.group}` : ''}
+                        {currentTeam.category}{currentTeam.category === 'Intermedio' ? ` · Grupo ${currentTeam.group}` : ''}
                       </span>
                     </div>
-                    <p className="text-xs text-sky-100 mt-0.5">
-                      {currentTeam.player1} & {currentTeam.player2}
-                    </p>
+                    <p className="text-xs text-sky-100 mt-0.5">{currentTeam.player1} & {currentTeam.player2}</p>
                     <p className="text-[11px] text-sky-200/80 mt-1">
-                      Tel: {currentTeam.phone}
-                      {currentTeam.obs ? ` · Nota: "${currentTeam.obs}"` : ''}
+                      Tel: {currentTeam.phone}{currentTeam.obs ? ` · Nota: "${currentTeam.obs}"` : ''}
                     </p>
                   </div>
                 </div>
@@ -1135,13 +1101,11 @@
                         <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#E4BA18]">
                           Próximo Partido · {nextMatch.category}
                         </span>
-                        <span
-                          className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                            nextMatch.status === 'LIVE'
-                              ? 'bg-red-500/20 text-red-300 border border-red-500/40 animate-pulse'
-                              : 'bg-[#00619E]/50 text-white border border-[#0082D1]/40'
-                          }`}
-                        >
+                        <span className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                          nextMatch.status === 'LIVE'
+                            ? 'bg-red-500/20 text-red-300 border border-red-500/40 animate-pulse'
+                            : 'bg-[#00619E]/50 text-white border border-[#0082D1]/40'
+                        }`}>
                           {nextMatch.status === 'LIVE' ? 'EN JUEGO AHORA' : 'POR JUGAR'}
                         </span>
                       </div>
@@ -1170,13 +1134,8 @@
                     </div>
                   ) : (
                     <div className="bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-5 text-center space-y-3">
-                      <p className="text-sm font-bold text-white">
-                        No tenéis ningún partido reservado todavía
-                      </p>
-                      <button
-                        onClick={() => setPlayerTab('ORDEN_DIA')}
-                        className="inline-flex items-center gap-2 bg-[#E4BA18] text-[#041526] font-extrabold text-xs px-4 py-2.5 rounded-xl"
-                      >
+                      <p className="text-sm font-bold text-white">No tenéis ningún partido reservado todavía</p>
+                      <button onClick={() => setPlayerTab('ORDEN_DIA')} className="inline-flex items-center gap-2 bg-[#E4BA18] text-[#041526] font-extrabold text-xs px-4 py-2.5 rounded-xl">
                         <CalendarPlus className="w-4 h-4" />
                         <span>Reservar en {TOURNAMENT_INFO.courtName}</span>
                       </button>
@@ -1221,9 +1180,7 @@
                         <span className="text-xs font-extrabold text-[#E4BA18] flex items-center gap-1.5">
                           <CheckCircle2 className="w-4 h-4" /> Reserva en {TOURNAMENT_INFO.courtName}
                         </span>
-                        <button onClick={() => setLastBookingConfirmation(null)} className="text-[11px] text-sky-200/70 hover:text-white">
-                          Cerrar
-                        </button>
+                        <button onClick={() => setLastBookingConfirmation(null)} className="text-[11px] text-sky-200/70 hover:text-white">Cerrar</button>
                       </div>
                       <p className="text-xs text-white">
                         <strong>{lastBookingConfirmation.team1}</strong> vs <strong>{lastBookingConfirmation.team2}</strong> · {lastBookingConfirmation.dateLabel} ({lastBookingConfirmation.timeRange})
@@ -1260,12 +1217,8 @@
 
                   <div className="bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-4 space-y-3">
                     <div>
-                      <h3 className="text-sm font-extrabold text-white">
-                        {TOURNAMENT_INFO.courtName} · {getDayLabel(selectedDate)}
-                      </h3>
-                      <p className="text-[11px] text-sky-200/75">
-                        Turnos de 1h 30m (08:00 a 00:00) · Sin solapamientos entre categorías
-                      </p>
+                      <h3 className="text-sm font-extrabold text-white">{TOURNAMENT_INFO.courtName} · {getDayLabel(selectedDate)}</h3>
+                      <p className="text-[11px] text-sky-200/75">Turnos de 1h 30m (08:00 a 00:00) · Sin solapamientos entre categorías</p>
                     </div>
 
                     <div className="space-y-2">
@@ -1274,16 +1227,9 @@
                           (m) => m.date === selectedDate && m.court === TOURNAMENT_INFO.courtName && m.time === slot.start
                         );
                         return (
-                          <div
-                            key={slot.start}
-                            className={`rounded-xl p-3 border flex items-center justify-between gap-2 ${
-                              booked ? 'bg-[#041526] border-[#00619E]/40' : 'bg-[#00619E]/15 border-[#0082D1]/40'
-                            }`}
-                          >
+                          <div key={slot.start} className={`rounded-xl p-3 border flex items-center justify-between gap-2 ${booked ? 'bg-[#041526] border-[#00619E]/40' : 'bg-[#00619E]/15 border-[#0082D1]/40'}`}>
                             <div className="min-w-0">
-                              <span className="font-mono text-xs font-extrabold text-sky-200 block">
-                                {slot.start} - {slot.end}
-                              </span>
+                              <span className="font-mono text-xs font-extrabold text-sky-200 block">{slot.start} - {slot.end}</span>
                               {booked ? (
                                 <div className="mt-0.5">
                                   <span className="text-[10px] font-extrabold text-[#E4BA18] uppercase block">
@@ -1304,15 +1250,10 @@
                                   {booked.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}
                                 </span>
                               ) : (
-                                <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-[#07213A] text-sky-300/70 shrink-0">
-                                  OCUPADA
-                                </span>
+                                <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-[#07213A] text-sky-300/70 shrink-0">OCUPADA</span>
                               )
                             ) : (
-                              <button
-                                onClick={() => openBookingDialog(TOURNAMENT_INFO.courtName, slot.start)}
-                                className="px-3 py-2 rounded-xl bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-extrabold text-xs transition shrink-0"
-                              >
+                              <button onClick={() => openBookingDialog(TOURNAMENT_INFO.courtName, slot.start)} className="px-3 py-2 rounded-xl bg-[#E4BA18] hover:bg-[#f2ca2e] text-[#041526] font-extrabold text-xs transition shrink-0">
                                 + Reservar
                               </button>
                             )}
@@ -1325,54 +1266,34 @@
               )}
 
               {playerTab === 'RESULTADO' && currentTeam && (
-                <form
-                  onSubmit={handlePlayerPublishResult}
-                  className="bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-4 space-y-4 shadow-lg"
-                >
+                <form onSubmit={handlePlayerPublishResult} className="bg-[#07213A] border border-[#00619E]/50 rounded-2xl p-4 space-y-4 shadow-lg">
                   <div className="border-b border-[#00619E]/40 pb-3">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#E4BA18]">
                       Categoría {currentTeam.category}{currentTeam.category === 'Intermedio' ? ` · Grupo ${currentTeam.group}` : ''}
                     </span>
                     <h3 className="text-base font-extrabold text-white mt-0.5">Añadir Resultado del Partido</h3>
-                    <p className="text-[11px] text-sky-200/75">
-                      Al guardar, el marcador actualizará automáticamente la tabla general de tu categoría.
-                    </p>
+                    <p className="text-[11px] text-sky-200/75">Al guardar, el marcador actualizará automáticamente la tabla general de tu categoría.</p>
                   </div>
 
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-bold text-sky-100">¿Qué partido habéis jugado?</label>
-                    <select
-                      value={playerResultForm.matchId}
-                      onChange={(e) => setPlayerResultForm({ ...playerResultForm, matchId: e.target.value })}
-                      className="w-full bg-[#041526] border border-[#00619E]/60 rounded-xl px-3 py-2.5 text-xs font-bold text-white"
-                    >
+                    <select value={playerResultForm.matchId} onChange={(e) => setPlayerResultForm({ ...playerResultForm, matchId: e.target.value })} className="w-full bg-[#041526] border border-[#00619E]/60 rounded-xl px-3 py-2.5 text-xs font-bold text-white">
                       <option value="NEW">+ Nuevo partido recién jugado</option>
-                      {myMatches
-                        .filter((m) => m.status !== 'FINISHED' && m.team1Id && m.team2Id)
-                        .map((m) => (
-                          <option key={m.id} value={m.id}>
-                            Programado: {getTeam(m.team1Id)?.teamName} vs {getTeam(m.team2Id)?.teamName} ({getDayLabel(m.date)} · {m.time})
-                          </option>
-                        ))}
+                      {myMatches.filter((m) => m.status !== 'FINISHED' && m.team1Id && m.team2Id).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Programado: {getTeam(m.team1Id)?.teamName} vs {getTeam(m.team2Id)?.teamName} ({getDayLabel(m.date)} · {m.time})
+                        </option>
+                      ))}
                     </select>
                   </div>
 
                   {playerResultForm.matchId === 'NEW' && (
                     <div className="space-y-3 bg-[#041526]/80 p-3 rounded-xl border border-[#00619E]/40">
                       <div>
-                        <label className="block text-[11px] font-bold text-sky-200/80 mb-1">
-                          Pareja Rival ({currentTeam.category})
-                        </label>
-                        <select
-                          value={playerResultForm.opponentId || eligibleOpponents[0]?.id || ''}
-                          onChange={(e) => setPlayerResultForm({ ...playerResultForm, opponentId: e.target.value })}
-                          className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2.5 py-2 text-xs font-bold text-white"
-                          required
-                        >
+                        <label className="block text-[11px] font-bold text-sky-200/80 mb-1">Pareja Rival ({currentTeam.category})</label>
+                        <select value={playerResultForm.opponentId || eligibleOpponents[0]?.id || ''} onChange={(e) => setPlayerResultForm({ ...playerResultForm, opponentId: e.target.value })} className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2.5 py-2 text-xs font-bold text-white" required>
                           {eligibleOpponents.map((opp) => (
-                            <option key={opp.id} value={opp.id}>
-                              {opp.teamName} ({opp.player1.split(' ')[0]} & {opp.player2.split(' ')[0]})
-                            </option>
+                            <option key={opp.id} value={opp.id}>{opp.teamName} ({opp.player1.split(' ')[0]} & {opp.player2.split(' ')[0]})</option>
                           ))}
                         </select>
                       </div>
@@ -1380,21 +1301,13 @@
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[10px] font-bold text-sky-200/75 mb-1">Día</label>
-                          <select
-                            value={playerResultForm.date}
-                            onChange={(e) => setPlayerResultForm({ ...playerResultForm, date: e.target.value })}
-                            className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2 py-1.5 text-xs text-white"
-                          >
+                          <select value={playerResultForm.date} onChange={(e) => setPlayerResultForm({ ...playerResultForm, date: e.target.value })} className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2 py-1.5 text-xs text-white">
                             {DAYS_OF_WEEK.map((d) => <option key={d.id} value={d.id}>{d.short}</option>)}
                           </select>
                         </div>
                         <div>
                           <label className="block text-[10px] font-bold text-sky-200/75 mb-1">Turno</label>
-                          <select
-                            value={playerResultForm.time}
-                            onChange={(e) => setPlayerResultForm({ ...playerResultForm, time: e.target.value })}
-                            className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2 py-1.5 text-xs text-white"
-                          >
+                          <select value={playerResultForm.time} onChange={(e) => setPlayerResultForm({ ...playerResultForm, time: e.target.value })} className="w-full bg-[#07213A] border border-[#00619E]/60 rounded-lg px-2 py-1.5 text-xs text-white">
                             {TIME_SLOTS.map((s) => <option key={s.start} value={s.start}>{s.start} - {s.end}</option>)}
                           </select>
                         </div>
@@ -1420,18 +1333,14 @@
                           <span className="col-span-6 text-xs font-extrabold text-[#E4BA18] truncate">{teamALabel}</span>
                           <input type="number" min={0} max={7} value={playerResultForm.s1a} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s1a: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#00619E]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold" required />
                           <input type="number" min={0} max={7} value={playerResultForm.s2a} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s2a: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#00619E]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold" required />
-                          {playerResultForm.hasSet3 && (
-                            <input type="number" min={0} max={25} value={playerResultForm.s3a} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s3a: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#E4BA18]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold text-[#E4BA18]" required />
-                          )}
+                          {playerResultForm.hasSet3 && <input type="number" min={0} max={25} value={playerResultForm.s3a} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s3a: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#E4BA18]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold text-[#E4BA18]" required />}
                         </div>
 
                         <div className="grid grid-cols-12 items-center gap-1.5 bg-[#041526] p-2.5 rounded-xl border border-[#00619E]/40">
                           <span className="col-span-6 text-xs font-extrabold text-white truncate">{teamBLabel}</span>
                           <input type="number" min={0} max={7} value={playerResultForm.s1b} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s1b: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#00619E]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold" required />
                           <input type="number" min={0} max={7} value={playerResultForm.s2b} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s2b: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#00619E]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold" required />
-                          {playerResultForm.hasSet3 && (
-                            <input type="number" min={0} max={25} value={playerResultForm.s3b} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s3b: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#E4BA18]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold text-[#E4BA18]" required />
-                          )}
+                          {playerResultForm.hasSet3 && <input type="number" min={0} max={25} value={playerResultForm.s3b} onChange={(e) => setPlayerResultForm({ ...playerResultForm, s3b: e.target.value })} className="col-span-2 bg-[#07213A] border border-[#E4BA18]/60 rounded-lg py-1.5 text-center font-mono text-xs font-bold text-[#E4BA18]" required />}
                         </div>
 
                         <label className="flex items-center gap-2 text-xs text-sky-100 cursor-pointer">
@@ -1453,9 +1362,7 @@
                   {categoryMatches.map((m) => (
                     <div key={m.id} className="bg-[#07213A] border border-[#00619E]/50 rounded-xl p-3.5 space-y-2">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-extrabold text-[#E4BA18]">
-                          {getDayLabel(m.date)} · {getSlotRange(m.time)} · {TOURNAMENT_INFO.courtName}
-                        </span>
+                        <span className="font-extrabold text-[#E4BA18]">{getDayLabel(m.date)} · {getSlotRange(m.time)} · {TOURNAMENT_INFO.courtName}</span>
                         <span className="text-sky-200/75 font-semibold">{m.stage === 'GROUP' ? 'Fase Regular' : m.stage}</span>
                       </div>
                       <div className="flex items-center justify-between text-xs sm:text-sm font-bold">
@@ -1463,9 +1370,7 @@
                           {getTeam(m.team1Id)?.teamName || 'Por definir'} <span className="text-sky-300/60 font-normal">vs</span> {getTeam(m.team2Id)?.teamName || 'Por definir'}
                         </span>
                         {m.status === 'FINISHED' ? (
-                          <span className="font-mono text-xs text-[#E4BA18] bg-[#041526] px-2 py-0.5 rounded border border-[#00619E]/50">
-                            {m.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}
-                          </span>
+                          <span className="font-mono text-xs text-[#E4BA18] bg-[#041526] px-2 py-0.5 rounded border border-[#00619E]/50">{m.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}</span>
                         ) : m.status === 'LIVE' ? (
                           <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-red-500/20 text-red-300">EN VIVO</span>
                         ) : (
@@ -1554,9 +1459,7 @@
                   <p className="text-2xl font-black text-white mt-1">
                     {teams.length} <span className="text-sm font-normal text-sky-300/60">/ {TOURNAMENT_INFO.maxTeams}</span>
                   </p>
-                  <p className="text-[11px] text-emerald-300 font-semibold mt-1">
-                    {paidTeamsCount} pagadas · {teams.length - paidTeamsCount} pendiente
-                  </p>
+                  <p className="text-[11px] text-emerald-300 font-semibold mt-1">{paidTeamsCount} pagadas · {teams.length - paidTeamsCount} pendiente</p>
                 </div>
 
                 <div className="bg-[#07213A] border border-[#00619E]/50 p-4 rounded-2xl">
@@ -1594,24 +1497,16 @@
                       <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" /> EN VIVO
                     </span>
                     <div>
-                      <p className="text-xs text-sky-100 font-semibold">
-                        {TOURNAMENT_INFO.courtName} · {liveMatch.category} ({getSlotRange(liveMatch.time)})
-                      </p>
+                      <p className="text-xs text-sky-100 font-semibold">{TOURNAMENT_INFO.courtName} · {liveMatch.category} ({getSlotRange(liveMatch.time)})</p>
                       <p className="text-sm font-extrabold text-white">
                         {getTeam(liveMatch.team1Id)?.teamName} ({liveMatch.liveScore[0]}) vs {getTeam(liveMatch.team2Id)?.teamName} ({liveMatch.liveScore[1]}) · Sets: {liveMatch.sets.map((s) => `${s[0]}-${s[1]}`).join(' / ')}
                       </p>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={() => handleLivePoint(0)} className="px-3 py-2 rounded-xl bg-[#041526] hover:bg-[#E4BA18] hover:text-[#041526] border border-[#00619E]/60 text-xs font-bold transition">
-                      + Punto {getTeam(liveMatch.team1Id)?.teamName}
-                    </button>
-                    <button onClick={() => handleLivePoint(1)} className="px-3 py-2 rounded-xl bg-[#041526] hover:bg-[#E4BA18] hover:text-[#041526] border border-[#00619E]/60 text-xs font-bold transition">
-                      + Punto {getTeam(liveMatch.team2Id)?.teamName}
-                    </button>
-                    <button onClick={() => openScoreModal(liveMatch)} className="px-3 py-2 rounded-xl bg-[#E4BA18] text-[#041526] text-xs font-extrabold">
-                      Cerrar Acta
-                    </button>
+                    <button onClick={() => handleLivePoint(0)} className="px-3 py-2 rounded-xl bg-[#041526] hover:bg-[#E4BA18] hover:text-[#041526] border border-[#00619E]/60 text-xs font-bold transition">+ Punto {getTeam(liveMatch.team1Id)?.teamName}</button>
+                    <button onClick={() => handleLivePoint(1)} className="px-3 py-2 rounded-xl bg-[#041526] hover:bg-[#E4BA18] hover:text-[#041526] border border-[#00619E]/60 text-xs font-bold transition">+ Punto {getTeam(liveMatch.team2Id)?.teamName}</button>
+                    <button onClick={() => openScoreModal(liveMatch)} className="px-3 py-2 rounded-xl bg-[#E4BA18] text-[#041526] text-xs font-extrabold">Cerrar Acta</button>
                   </div>
                 </div>
               )}
@@ -1625,17 +1520,9 @@
                           <CheckCircle2 className="w-5 h-5 text-[#E4BA18]" />
                           <span>Resultados Publicados por Parejas</span>
                         </h2>
-                        <p className="text-xs text-sky-200/75">
-                          Audita y busca cualquier resultado subido en Avanzado, Intermedio o Principiante
-                        </p>
+                        <p className="text-xs text-sky-200/75">Audita y busca cualquier resultado subido en Avanzado, Intermedio o Principiante</p>
                       </div>
-                      <input
-                        type="text"
-                        value={adminResultsSearch}
-                        onChange={(e) => setAdminResultsSearch(e.target.value)}
-                        placeholder="Buscar pareja, categoría o marcador..."
-                        className="w-full sm:w-64 bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
-                      />
+                      <input type="text" value={adminResultsSearch} onChange={(e) => setAdminResultsSearch(e.target.value)} placeholder="Buscar pareja, categoría o marcador..." className="w-full sm:w-64 bg-[#041526] border border-[#00619E]/60 focus:border-[#E4BA18] rounded-xl px-3 py-2 text-xs text-white focus:outline-none" />
                     </div>
 
                     {(() => {
@@ -1660,9 +1547,7 @@
                                   <span className="font-extrabold text-[#E4BA18] uppercase">{m.category}</span>
                                   <span className="text-sky-300/60">{getDayLabel(m.date)} · {m.time}</span>
                                 </div>
-                                <p className="text-xs font-bold text-white truncate mt-1">
-                                  {getTeam(m.team1Id)?.teamName} vs {getTeam(m.team2Id)?.teamName}
-                                </p>
+                                <p className="text-xs font-bold text-white truncate mt-1">{getTeam(m.team1Id)?.teamName} vs {getTeam(m.team2Id)?.teamName}</p>
                                 <p className="text-[10px] text-sky-200/75 mt-0.5">
                                   Publicado por: <strong className="text-white">{m.reportedBy || 'Administración RV'}</strong>{m.reportedAt ? ` (${m.reportedAt})` : ''}
                                 </p>
@@ -1671,9 +1556,7 @@
                                 <span className="block font-mono text-xs font-extrabold text-[#E4BA18] bg-[#07213A] px-2 py-0.5 rounded border border-[#00619E]/50">
                                   {m.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}
                                 </span>
-                                <button onClick={() => openScoreModal(m)} className="text-[10px] font-bold text-sky-200/75 hover:text-[#E4BA18] underline">
-                                  Corregir
-                                </button>
+                                <button onClick={() => openScoreModal(m)} className="text-[10px] font-bold text-sky-200/75 hover:text-[#E4BA18] underline">Corregir</button>
                               </div>
                             </div>
                           ))}
@@ -1695,15 +1578,9 @@
                         </h2>
                         <p className="text-xs text-sky-200/75">Reservas realizadas por las parejas (08:00 a 00:00 · 1h 30m)</p>
                       </div>
-                      <div className="flex gap-1 bg-[#041526] p-1 rounded-xl border border-[#00619E]/50 overflow-x-auto">
+                      <div className="flex gap-1 bg-[#041526] p-1 rounded-xl border border-[#00619E]/50 overflow-x-auto max-w-full">
                         {DAYS_OF_WEEK.map((d) => (
-                          <button
-                            key={d.id}
-                            onClick={() => setSelectedDate(d.id)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${
-                              selectedDate === d.id ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75 hover:text-white'
-                            }`}
-                          >
+                          <button key={d.id} onClick={() => setSelectedDate(d.id)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0 transition ${selectedDate === d.id ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75 hover:text-white'}`}>
                             {d.short}
                           </button>
                         ))}
@@ -1712,21 +1589,15 @@
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {TIME_SLOTS.map((slot) => {
-                        const booked = matches.find(
-                          (m) => m.date === selectedDate && m.court === TOURNAMENT_INFO.courtName && m.time === slot.start
-                        );
+                        const booked = matches.find((m) => m.date === selectedDate && m.court === TOURNAMENT_INFO.courtName && m.time === slot.start);
                         return (
                           <div key={slot.start} className={`rounded-xl p-3 border text-xs flex items-center justify-between gap-2 ${booked ? 'bg-[#041526] border-[#00619E]/40' : 'bg-[#041526]/40 border-dashed border-[#00619E]/35 text-sky-300/60'}`}>
                             <div className="min-w-0">
                               <span className="font-mono font-bold text-sky-200/75 block">{slot.start} - {slot.end}</span>
                               {booked ? (
                                 <>
-                                  <span className="text-[10px] font-extrabold text-[#E4BA18] uppercase block">
-                                    {booked.category} · {booked.status === 'FINISHED' ? 'FINALIZADO' : 'PROGRAMADO'}
-                                  </span>
-                                  <span className="font-bold text-white truncate block">
-                                    {getTeam(booked.team1Id)?.teamName || 'TBD'} vs {getTeam(booked.team2Id)?.teamName || 'TBD'}
-                                  </span>
+                                  <span className="text-[10px] font-extrabold text-[#E4BA18] uppercase block">{booked.category} · {booked.status === 'FINISHED' ? 'FINALIZADO' : 'PROGRAMADO'}</span>
+                                  <span className="font-bold text-white truncate block">{getTeam(booked.team1Id)?.teamName || 'TBD'} vs {getTeam(booked.team2Id)?.teamName || 'TBD'}</span>
                                 </>
                               ) : (
                                 <span className="text-[11px] text-emerald-300/80">Libre</span>
@@ -1735,14 +1606,10 @@
                             {booked && (
                               <div className="flex items-center gap-1.5 shrink-0">
                                 {booked.status === 'FINISHED' && (
-                                  <span className="font-mono text-[11px] font-extrabold text-[#E4BA18] mr-1">
-                                    {booked.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}
-                                  </span>
+                                  <span className="font-mono text-[11px] font-extrabold text-[#E4BA18] mr-1">{booked.sets.map((s) => `${s[0]}-${s[1]}`).join(' ')}</span>
                                 )}
                                 {booked.team1Id && booked.team2Id && (
-                                  <button onClick={() => openScoreModal(booked)} className="px-2 py-1 rounded bg-[#00619E]/50 hover:bg-[#E4BA18] hover:text-[#041526] font-extrabold text-[10px] transition">
-                                    Acta
-                                  </button>
+                                  <button onClick={() => openScoreModal(booked)} className="px-2 py-1 rounded bg-[#00619E]/50 hover:bg-[#E4BA18] hover:text-[#041526] font-extrabold text-[10px] transition">Acta</button>
                                 )}
                                 <button onClick={() => handleCancelBooking(booked.id)} title="Liberar pista" className="p-1.5 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500 hover:text-white transition">
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1765,12 +1632,8 @@
                         <p className="text-xs text-sky-200/75">Todos los partidos se disputan en {TOURNAMENT_INFO.courtName}</p>
                       </div>
                       <div className="flex gap-1 bg-[#041526] p-1 rounded-xl border border-[#00619E]/50">
-                        <button onClick={() => setAdminTab('PARTIDOS')} className={`px-3 py-1 rounded-lg text-xs font-extrabold ${adminTab === 'PARTIDOS' ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75'}`}>
-                          Partidos
-                        </button>
-                        <button onClick={() => setAdminTab('TABLAS')} className={`px-3 py-1 rounded-lg text-xs font-extrabold ${adminTab === 'TABLAS' ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75'}`}>
-                          Clasificación
-                        </button>
+                        <button onClick={() => setAdminTab('PARTIDOS')} className={`px-3 py-1 rounded-lg text-xs font-extrabold ${adminTab === 'PARTIDOS' ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75'}`}>Partidos</button>
+                        <button onClick={() => setAdminTab('TABLAS')} className={`px-3 py-1 rounded-lg text-xs font-extrabold ${adminTab === 'TABLAS' ? 'bg-[#E4BA18] text-[#041526]' : 'text-sky-200/75'}`}>Clasificación</button>
                       </div>
                     </div>
 
@@ -1794,6 +1657,7 @@
                                 </div>
                               </div>
                             </div>
+
                             {m.team1Id && m.team2Id && (
                               <button onClick={() => openScoreModal(m)} className="w-full py-1.5 rounded-lg text-xs font-extrabold bg-[#00619E]/50 hover:bg-[#E4BA18] hover:text-[#041526] transition">
                                 {m.status === 'FINISHED' ? 'Editar Marcador' : 'Cargar Resultado'}
@@ -1864,10 +1728,7 @@
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <button
-                              onClick={() => {
-                                navigator.clipboard?.writeText(t.accessCode);
-                                notify(`Código ${t.accessCode} (${t.teamName}) copiado.`);
-                              }}
+                              onClick={() => { navigator.clipboard?.writeText(t.accessCode); notify(`Código ${t.accessCode} (${t.teamName}) copiado.`); }}
                               title="Copiar código personal"
                               className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#00619E]/50 hover:bg-[#E4BA18] hover:text-[#041526] text-[#E4BA18] transition shrink-0"
                             >
@@ -1885,7 +1746,9 @@
                         <button
                           onClick={() => togglePaidStatus(t.id)}
                           className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold shrink-0 transition ${
-                            t.paid ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-[#E4BA18]/20 text-[#E4BA18] border border-[#E4BA18]/40'
+                            t.paid
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                              : 'bg-[#E4BA18]/20 text-[#E4BA18] border border-[#E4BA18]/40'
                           }`}
                         >
                           {t.paid ? 'PAGADO (7€)' : 'MARCAR PAGO'}
@@ -1898,20 +1761,20 @@
             </main>
           )}
 
-          {/* 3. MODO TV */}
+          {/* 3. MODO TV (100% SINCRONIZADO CON FECHA Y HORA REAL EN DIRECTO) */}
           {viewMode === 'TV' && (
             <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
               <section className="bg-gradient-to-r from-[#00619E] via-[#00426D] to-[#07213A] border border-[#0082D1]/50 rounded-3xl p-5 sm:p-6 shadow-2xl">
-                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
                   <div className="flex items-center gap-3">
-                    <RvEventsLogo className="w-11 h-11 rounded-xl border border-white/25 shadow-md shrink-0" />
+                    <RvEventsLogo className="w-12 h-12 rounded-xl border border-white/25 shadow-md shrink-0" />
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/25 text-red-200 border border-red-400/50 text-[11px] font-black tracking-wider">
-                          <span className="w-2 h-2 rounded-full bg-red-400 animate-ping" /> EN VIVO
+                          <span className="w-2 h-2 rounded-full bg-red-400 animate-ping" /> EN DIRECTO
                         </span>
                         <span className="text-base sm:text-xl font-black text-white">
-                          {TOURNAMENT_INFO.courtName} · {liveMatch?.category || selectedCategory}
+                          {TOURNAMENT_INFO.courtName}
                         </span>
                       </div>
                       <p className="text-xs font-bold text-[#E4BA18] uppercase tracking-wider mt-0.5">
@@ -1919,54 +1782,117 @@
                       </p>
                     </div>
                   </div>
+
+                  {/* Reloj y Fecha en Directo */}
+                  <div className="bg-[#041526]/90 border border-[#E4BA18]/40 rounded-2xl px-4 py-2 text-right">
+                    <p className="font-mono text-xl sm:text-2xl font-black text-[#E4BA18] leading-none">
+                      {tvLiveInfo.formattedTime}
+                    </p>
+                    <p className="text-[11px] font-bold text-sky-100 capitalize mt-1">
+                      {tvLiveInfo.formattedDate}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-                  <div className="lg:col-span-7">
-                    {liveMatch ? (
-                      <div className="bg-[#041526]/90 border border-[#0082D1]/40 rounded-2xl p-4 sm:p-5 space-y-3">
-                        <div className="flex items-center justify-between text-lg sm:text-2xl font-black">
-                          <span className="truncate pr-2 text-white">{getTeam(liveMatch.team1Id)?.teamName}</span>
-                          <div className="flex items-center gap-2.5 font-mono shrink-0">
-                            {liveMatch.sets.map((s, i) => (
-                              <span key={i} className="w-10 text-center bg-[#07213A] py-1 rounded-lg border border-[#00619E]/60">{s[0]}</span>
-                            ))}
-                            <span className="w-14 text-center bg-[#E4BA18] text-[#041526] py-1 rounded-lg font-black">{liveMatch.liveScore[0]}</span>
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                  {/* Partido en Pista Ahora Mismo (Sin marcador) */}
+                  <div className="lg:col-span-7 flex flex-col">
+                    <div className="bg-[#041526]/90 border border-[#0082D1]/40 rounded-2xl p-5 sm:p-6 flex-1 flex flex-col justify-center">
+                      {tvLiveInfo.activeMatch ? (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#00619E]/40 pb-3">
+                            <span className="text-xs font-black uppercase tracking-wider text-[#E4BA18]">
+                              Jugándose Ahora · {tvLiveInfo.activeMatch.category}
+                              {tvLiveInfo.activeMatch.category === 'Intermedio' && tvLiveInfo.activeMatch.group
+                                ? ` (Grupo ${tvLiveInfo.activeMatch.group})`
+                                : ''}
+                            </span>
+                            <span className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-[#00619E]/40 text-sky-100 border border-[#0082D1]/40">
+                              Turno {getSlotRange(tvLiveInfo.activeMatch.time)}
+                            </span>
+                          </div>
+
+                          <div className="py-2 space-y-3 text-center sm:text-left">
+                            <div className="bg-[#07213A] border border-[#00619E]/50 rounded-xl px-4 py-3.5">
+                              <p className="text-lg sm:text-2xl font-black text-white truncate">
+                                {getTeam(tvLiveInfo.activeMatch.team1Id)?.teamName || 'Por definir'}
+                              </p>
+                              <p className="text-xs text-sky-200/75 mt-0.5">
+                                {getTeam(tvLiveInfo.activeMatch.team1Id)?.player1} & {getTeam(tvLiveInfo.activeMatch.team1Id)?.player2}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center justify-center">
+                              <span className="px-3 py-0.5 rounded-full bg-[#E4BA18] text-[#041526] text-xs font-black tracking-widest">
+                                VS
+                              </span>
+                            </div>
+
+                            <div className="bg-[#07213A] border border-[#00619E]/50 rounded-xl px-4 py-3.5">
+                              <p className="text-lg sm:text-2xl font-black text-white truncate">
+                                {getTeam(tvLiveInfo.activeMatch.team2Id)?.teamName || 'Por definir'}
+                              </p>
+                              <p className="text-xs text-sky-200/75 mt-0.5">
+                                {getTeam(tvLiveInfo.activeMatch.team2Id)?.player1} & {getTeam(tvLiveInfo.activeMatch.team2Id)?.player2}
+                              </p>
+                            </div>
                           </div>
                         </div>
-                        <div className="flex items-center justify-between text-lg sm:text-2xl font-black">
-                          <span className="truncate pr-2 text-white">{getTeam(liveMatch.team2Id)?.teamName}</span>
-                          <div className="flex items-center gap-2.5 font-mono shrink-0">
-                            {liveMatch.sets.map((s, i) => (
-                              <span key={i} className="w-10 text-center bg-[#07213A] py-1 rounded-lg border border-[#00619E]/60">{s[1]}</span>
-                            ))}
-                            <span className="w-14 text-center bg-[#E4BA18] text-[#041526] py-1 rounded-lg font-black">{liveMatch.liveScore[1]}</span>
-                          </div>
+                      ) : (
+                        <div className="text-center py-6 space-y-2">
+                          <span className="inline-block text-xs font-extrabold uppercase tracking-wider px-3 py-1 rounded-full bg-[#00619E]/30 text-sky-200 border border-[#0082D1]/40">
+                            Pista Libre en Este Turno
+                          </span>
+                          <p className="text-lg sm:text-xl font-black text-white pt-1">
+                            No hay ningún partido reservado en esta franja horaria
+                          </p>
+                          <p className="text-xs text-sky-200/70">
+                            Consulta a la derecha los próximos encuentros programados en {TOURNAMENT_INFO.courtName}.
+                          </p>
                         </div>
-                      </div>
-                    ) : (
-                      <p className="text-sky-100 text-sm">No hay partido en directo en este momento.</p>
-                    )}
+                      )}
+                    </div>
                   </div>
 
-                  <div className="lg:col-span-5 bg-[#041526]/80 border border-[#0082D1]/40 rounded-2xl p-4 space-y-2.5">
-                    <p className="text-xs font-extrabold uppercase tracking-wider text-[#E4BA18]">
-                      Orden del Día · {TOURNAMENT_INFO.courtName} ({getDayLabel(selectedDate)})
-                    </p>
-                    {dailySchedule.length > 0 ? (
-                      dailySchedule.map((m) => (
-                        <div key={m.id} className="flex items-center justify-between text-xs bg-[#07213A] px-3 py-2 rounded-xl border border-[#00619E]/40">
-                          <div className="min-w-0 pr-2">
-                            <span className="text-[10px] font-bold text-sky-200/75 uppercase block">{m.category}</span>
-                            <span className="font-bold text-white truncate block">{getTeam(m.team1Id)?.teamName} vs {getTeam(m.team2Id)?.teamName}</span>
+                  {/* Próximos Partidos Programados */}
+                  <div className="lg:col-span-5 bg-[#041526]/80 border border-[#0082D1]/40 rounded-2xl p-4 sm:p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-[#E4BA18]">
+                        {tvLiveInfo.showingFutureDays ? 'Próximos Partidos Reservados' : 'Próximamente Hoy en Pista'}
+                      </p>
+                      <span className="text-[10px] font-bold text-sky-200/70">
+                        {TOURNAMENT_INFO.courtName}
+                      </span>
+                    </div>
+
+                    {tvLiveInfo.upcomingMatches.length > 0 ? (
+                      <div className="space-y-2">
+                        {tvLiveInfo.upcomingMatches.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between text-xs bg-[#07213A] px-3.5 py-2.5 rounded-xl border border-[#00619E]/40 gap-2"
+                          >
+                            <div className="min-w-0 pr-2">
+                              <span className="text-[10px] font-extrabold text-[#E4BA18] uppercase block">
+                                {m.category}
+                                {tvLiveInfo.showingFutureDays ? ` · ${getDayLabel(m.date)}` : ''}
+                              </span>
+                              <span className="font-bold text-white truncate block mt-0.5">
+                                {getTeam(m.team1Id)?.teamName} <span className="text-sky-300/60 font-normal">vs</span> {getTeam(m.team2Id)?.teamName}
+                              </span>
+                            </div>
+                            <span className="font-mono font-extrabold text-[#E4BA18] bg-[#041526] px-2.5 py-1 rounded-lg border border-[#00619E]/50 shrink-0">
+                              {getSlotRange(m.time)}
+                            </span>
                           </div>
-                          <span className="font-mono font-extrabold text-[#E4BA18] shrink-0">
-                            {m.status === 'FINISHED' ? m.sets.map((s) => `${s[0]}-${s[1]}`).join(' ') : getSlotRange(m.time)}
-                          </span>
-                        </div>
-                      ))
+                        ))}
+                      </div>
                     ) : (
-                      <p className="text-xs text-sky-200/60">Sin turnos programados hoy.</p>
+                      <div className="bg-[#07213A]/60 border border-[#00619E]/30 rounded-xl p-4 text-center">
+                        <p className="text-xs text-sky-200/70">
+                          No hay más partidos reservados próximamente.
+                        </p>
+                      </div>
                     )}
                   </div>
                 </div>
